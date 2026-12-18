@@ -1,0 +1,43 @@
+"""Configure the limited PostgreSQL login used by the FastAPI application."""
+
+import psycopg
+from psycopg import sql
+
+from app.core.database import APP_DB_USER, get_app_database_url, get_database_url
+
+
+def configure_app_role() -> None:
+    admin = get_database_url()
+    application = get_app_database_url()
+    if admin.username == APP_DB_USER or admin.password == application.password:
+        raise RuntimeError("The application must use a separate login and password")
+
+    with psycopg.connect(
+        dbname=admin.database,
+        user=admin.username,
+        password=admin.password,
+        host=admin.host,
+        port=admin.port,
+    ) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (APP_DB_USER,))
+            command = sql.SQL("ALTER ROLE") if cursor.fetchone() else sql.SQL("CREATE ROLE")
+            cursor.execute(
+                sql.SQL("{} {} WITH LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}").format(
+                    command, sql.Identifier(APP_DB_USER), sql.Literal(application.password)
+                )
+            )
+            cursor.execute(
+                sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(admin.database), sql.Identifier(APP_DB_USER)
+                )
+            )
+            cursor.execute("GRANT USAGE ON SCHEMA public TO club_app")
+            cursor.execute("GRANT SELECT (user_id, username, password_hash, role) ON users TO club_app")
+            cursor.execute("GRANT SELECT (client_id, user_id) ON clients TO club_app")
+            cursor.execute("GRANT SELECT (employee_id, user_id, hire_date, termination_date) ON employees TO club_app")
+    print("Application role club_app configured.")
+
+
+if __name__ == "__main__":
+    configure_app_role()
