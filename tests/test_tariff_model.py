@@ -1,0 +1,266 @@
+import os
+import subprocess
+import sys
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+from queue import Queue
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.exc import DBAPIError
+
+from app.core.database import get_database_url
+
+
+@pytest.fixture
+def test_database():
+    url = get_database_url()
+    database_name = "tariff_test_" + uuid.uuid4().hex[:12]
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.exec_driver_sql(f"CREATE DATABASE {database_name}")
+
+    engine = create_engine(url.set(database=database_name))
+    environment = {**os.environ, "POSTGRES_DB": database_name}
+
+    def upgrade(revision="head", *, succeeds=True):
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", revision],
+            cwd=Path(__file__).resolve().parents[1],
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode == 0) == succeeds, result.stderr
+        return result
+
+    try:
+        yield engine, upgrade
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE {database_name}")
+        admin.dispose()
+
+
+def reject(connection, statement, state, parameters=None):
+    with pytest.raises(DBAPIError) as error:
+        with connection.begin_nested():
+            connection.exec_driver_sql(statement, parameters)
+    assert error.value.orig.sqlstate == state
+
+
+def create_client_and_computer(connection):
+    user_id = connection.exec_driver_sql("""
+        INSERT INTO users (username, password_hash, role)
+        VALUES ('tariff-test-client', 'fixture', 'client') RETURNING user_id
+    """).scalar_one()
+    client_id = connection.exec_driver_sql("""
+        INSERT INTO clients (user_id, full_name, email, phone)
+        VALUES (%s, 'Test client', 'test@example.test', '+10000000001')
+        RETURNING client_id
+    """, (user_id,)).scalar_one()
+    config_id = connection.exec_driver_sql("""
+        INSERT INTO computer_configs (cpu, gpu, ram_gb, storage_gb, monitor_hz)
+        VALUES ('CPU', 'GPU', 16, 512, 144) RETURNING config_id
+    """).scalar_one()
+    computer_id = connection.exec_driver_sql("""
+        INSERT INTO computers (config_id, inventory_number, computer_class)
+        VALUES (%s, 'TEST-PC', 'standard') RETURNING computer_id
+    """, (config_id,)).scalar_one()
+    return client_id, computer_id
+
+
+INSERT_TARIFF = """
+    INSERT INTO tariffs (name, computer_class, min_duration_minutes,
+                         max_duration_minutes, price_per_hour, is_active)
+    VALUES (%s, %s, %s, %s, %s, %s) RETURNING tariff_id
+"""
+
+INSERT_BOOKING = """
+    INSERT INTO bookings (client_id, computer_id, tariff_id, booking_type,
+                          start_time, end_time)
+    VALUES (%s, %s, %s, 'online', %s, %s)
+    RETURNING booking_id, total_price
+"""
+
+
+def insert_tariff(connection, name, computer_class, minimum, maximum, price, active=True):
+    return connection.exec_driver_sql(
+        INSERT_TARIFF, (name, computer_class, minimum, maximum, price, active)
+    ).scalar_one()
+
+
+def test_tariff_applicability_price_and_history(test_database):
+    engine, upgrade = test_database
+    upgrade()
+    with engine.begin() as connection:
+        client_id, computer_id = create_client_and_computer(connection)
+        basic_id = insert_tariff(connection, "Basic", "standard", 60, 180, 100)
+        long_id = insert_tariff(connection, "Long", "standard", 180, None, 90)
+        premium_id = insert_tariff(connection, "Premium", "premium", 60, None, 200)
+        inactive_id = insert_tariff(connection, "Inactive", "standard", 60, 180, 80, False)
+
+        reject(connection, INSERT_TARIFF, "23P01", ("Overlap", "standard", 120, 240, 110, True))
+        reject(connection, INSERT_TARIFF, "23514", ("Invalid bounds", "premium", 60, 60, 100, False))
+        reject(connection, INSERT_TARIFF, "23514", ("Invalid price", "premium", 60, None, 0, False))
+        reject(connection, INSERT_TARIFF, "23514", ("NaN price", "premium", 60, None, "NaN", False))
+
+        quote = connection.exec_driver_sql("SELECT * FROM find_applicable_tariff('standard', 180)").one()
+        assert quote == (long_id, Decimal("90"), Decimal("270"))
+        assert connection.exec_driver_sql(
+            "SELECT tariff_id FROM find_applicable_tariff('standard', 1200)"
+        ).scalar_one() == long_id
+        assert connection.exec_driver_sql(
+            "SELECT tariff_id FROM find_applicable_tariff('standard', 59)"
+        ).first() is None
+        assert connection.exec_driver_sql(
+            "SELECT calculate_booking_price(90, 99.99)"
+        ).scalar_one() == Decimal("149.99")
+
+        interval = ("2030-01-01 14:00+00", "2030-01-01 16:00+00")
+        booking_id, price = connection.exec_driver_sql(
+            INSERT_BOOKING, (client_id, computer_id, basic_id, *interval)
+        ).one()
+        assert price == Decimal("200")
+
+        for invalid_id in (premium_id, inactive_id, long_id):
+            reject(connection, INSERT_BOOKING, "23514", (client_id, computer_id, invalid_id, *interval))
+        reject(connection, INSERT_BOOKING, "23503", (client_id, computer_id, 999999, *interval))
+        reject(connection, INSERT_BOOKING, "23514", (
+            client_id, computer_id, basic_id, "2030-01-02 12:00+00", "2030-01-02 15:00+00"
+        ))
+        reject(connection, "UPDATE bookings SET total_price=1 WHERE booking_id=%s", "23514", (booking_id,))
+        reject(connection, "UPDATE bookings SET tariff_id=%s WHERE booking_id=%s", "23514", (premium_id, booking_id))
+
+        # A legitimate change to the booking itself is revalidated and repriced.
+        price = connection.exec_driver_sql("""
+            UPDATE bookings SET tariff_id=%s, end_time='2030-01-01 17:00+00'
+            WHERE booking_id=%s RETURNING total_price
+        """, (long_id, booking_id)).scalar_one()
+        assert price == Decimal("270")
+
+        # A change in the tariff schedule retains the original version and price.
+        connection.exec_driver_sql("UPDATE tariffs SET is_active=false WHERE tariff_id=%s", (long_id,))
+        new_id = insert_tariff(connection, "Long", "standard", 180, None, 110)
+        connection.exec_driver_sql("UPDATE bookings SET status='cancelled' WHERE booking_id=%s", (booking_id,))
+        assert connection.exec_driver_sql(
+            "SELECT tariff_id, total_price FROM bookings WHERE booking_id=%s", (booking_id,)
+        ).one() == (long_id, Decimal("270"))
+        assert connection.exec_driver_sql(
+            "SELECT price_per_hour FROM tariffs WHERE tariff_id=%s", (long_id,)
+        ).scalar_one() == Decimal("90")
+        assert connection.exec_driver_sql(
+            "SELECT tariff_id FROM find_applicable_tariff('standard', 180)"
+        ).scalar_one() == new_id
+        reject(connection, "UPDATE tariffs SET price_per_hour=1 WHERE tariff_id=%s", "23514", (long_id,))
+        reject(connection, "DELETE FROM tariffs WHERE tariff_id=%s", "23001", (long_id,))
+
+
+def wait_for_lock(engine, pid):
+    deadline = time.monotonic() + 5
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+        while time.monotonic() < deadline:
+            waiting = observer.exec_driver_sql(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid=%s", (pid,)
+            ).scalar()
+            if waiting == "Lock":
+                return
+            time.sleep(0.05)
+    pytest.fail("The competing transaction did not wait for the first transaction")
+
+
+@pytest.mark.parametrize("operation", ["insert", "activate"])
+def test_concurrent_tariff_changes_cannot_overlap(test_database, operation):
+    engine, upgrade = test_database
+    upgrade()
+    with engine.begin() as connection:
+        inactive_id = insert_tariff(connection, "Inactive", "standard", 120, 240, 110, False)
+
+    backend_pid = Queue()
+
+    def compete():
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            backend_pid.put(connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+            if operation == "insert":
+                reject(connection, INSERT_TARIFF, "23P01", ("Other", "standard", 120, 240, 110, True))
+            else:
+                reject(connection, "UPDATE tariffs SET is_active=true WHERE tariff_id=%s", "23P01", (inactive_id,))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with engine.begin() as first:
+            insert_tariff(first, "First", "standard", 60, 180, 100)
+            result = executor.submit(compete)
+            wait_for_lock(engine, backend_pid.get(timeout=5))
+        result.result(timeout=12)
+
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM tariffs WHERE is_active").scalar_one() == 1
+
+
+def test_booking_cannot_use_concurrently_deactivated_tariff(test_database):
+    engine, upgrade = test_database
+    upgrade()
+    with engine.begin() as connection:
+        client_id, computer_id = create_client_and_computer(connection)
+        tariff_id = insert_tariff(connection, "Basic", "standard", 60, 180, 100)
+
+    backend_pid = Queue()
+
+    def attempt_booking():
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            backend_pid.put(connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+            reject(connection, INSERT_BOOKING, "23514", (
+                client_id, computer_id, tariff_id, "2030-01-01 14:00+00", "2030-01-01 16:00+00"
+            ))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with engine.begin() as first:
+            first.exec_driver_sql("UPDATE tariffs SET is_active=false WHERE tariff_id=%s", (tariff_id,))
+            result = executor.submit(attempt_booking)
+            wait_for_lock(engine, backend_pid.get(timeout=5))
+        result.result(timeout=12)
+
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM bookings").scalar_one() == 0
+
+
+def test_existing_booking_requires_known_historical_tariff(test_database):
+    engine, upgrade = test_database
+    upgrade("0005_client_bans_profiles")
+    with engine.begin() as connection:
+        client_id, computer_id = create_client_and_computer(connection)
+        booking_id = connection.exec_driver_sql("""
+            INSERT INTO bookings (client_id, computer_id, booking_type,
+                                  start_time, end_time, total_price)
+            VALUES (%s, %s, 'online', '2030-01-01 14:00+00',
+                    '2030-01-01 16:00+00', 200)
+            RETURNING booking_id
+        """, (client_id, computer_id)).scalar_one()
+        connection.exec_driver_sql("""
+            INSERT INTO payments (booking_id, operation_type, amount, payment_method)
+            VALUES (%s, 'payment', 200, 'card')
+        """, (booking_id,))
+
+    upgrade("0006_tariff_model")
+    result = upgrade(succeeds=False)
+    assert "Map existing bookings to their historical tariffs" in result.stderr
+
+    with engine.begin() as connection:
+        tariff_id = insert_tariff(connection, "Historical", "standard", 60, 180, 100, False)
+        connection.exec_driver_sql("UPDATE bookings SET tariff_id=%s WHERE booking_id=%s", (tariff_id, booking_id))
+
+    upgrade()
+    with engine.begin() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT tariff_id, total_price FROM bookings WHERE booking_id=%s", (booking_id,)
+        ).one() == (tariff_id, Decimal("200"))
+        assert connection.exec_driver_sql(
+            "SELECT amount FROM payments WHERE booking_id=%s", (booking_id,)
+        ).scalar_one() == Decimal("200")
+        connection.exec_driver_sql("UPDATE bookings SET status='cancelled' WHERE booking_id=%s", (booking_id,))
