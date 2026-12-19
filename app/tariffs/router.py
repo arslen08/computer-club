@@ -3,18 +3,25 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import bindparam, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import bindparam, column, select, table, text
+from sqlalchemy.dialects.postgresql import ENUM, JSONB
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import DBAPIError
 
 from app.auth.dependencies import get_current_account, require_employee
+from app.club.schemas import ComputerClass, Page, PageParams, RecordId
+from app.club.service import get_row, list_page
 from app.core.dependencies import DatabaseConnection
 
 
-ComputerClass = Literal["standard", "premium"]
 DurationMinutes = Annotated[int, Query(ge=60, le=720, multiple_of=30)]
 
 router = APIRouter(prefix="/tariffs", tags=["tariffs"])
+tariff_versions = table(
+    "tariffs", column("tariff_id"), column("name"),
+    column("computer_class", ENUM("standard", "premium", name="computer_class_enum", create_type=False)),
+    column("min_duration_minutes"), column("max_duration_minutes"), column("price_per_hour"), column("is_active"),
+)
 
 
 class TariffTerms(BaseModel):
@@ -38,12 +45,37 @@ class Tariff(TariffTerms):
     computer_class: ComputerClass
 
 
+class TariffVersion(Tariff):
+    is_active: bool
+
+
+class TariffFilters(PageParams):
+    computer_class: ComputerClass | None = None
+    is_active: bool | None = None
+    sort_by: Literal["tariff_id", "computer_class", "min_duration_minutes", "price_per_hour"] = "tariff_id"
+
+
 class TariffQuote(BaseModel):
     tariff_id: int
     computer_class: ComputerClass
     duration_minutes: int
     price_per_hour: Decimal
     total_price: Decimal
+
+
+@router.get("", dependencies=[Depends(require_employee)], response_model=Page[TariffVersion])
+def list_versions(filters: Annotated[TariffFilters, Query()], connection: DatabaseConnection) -> dict:
+    conditions = []
+    if filters.computer_class is not None:
+        conditions.append(tariff_versions.c.computer_class == filters.computer_class)
+    if filters.is_active is not None:
+        conditions.append(tariff_versions.c.is_active == filters.is_active)
+    return list_page(connection, tariff_versions, "tariff_id", filters, *conditions)
+
+
+@router.get("/versions/{tariff_id}", dependencies=[Depends(require_employee)], response_model=TariffVersion)
+def get_version(tariff_id: RecordId, connection: DatabaseConnection) -> RowMapping:
+    return get_row(connection, select(tariff_versions).where(tariff_versions.c.tariff_id == tariff_id))
 
 
 @router.get("/quote", dependencies=[Depends(get_current_account)])
