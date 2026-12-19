@@ -316,6 +316,7 @@ def generate_bookings(
             saved = insert_bookings(cursor, plans, batch_size)
             update_statuses(cursor, saved, batch_size)
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            cursor.execute("SELECT pg_advisory_xact_lock('public.mv_daily_revenue'::regclass::oid::bigint)")
             cursor.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_daily_revenue")
     except psycopg.Error as error:
         raise ImportDataError(error.diag.message_primary or "Database connection or transaction failed") from error

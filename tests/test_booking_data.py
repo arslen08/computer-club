@@ -104,6 +104,41 @@ def verify_bookings(connection):
     """).scalar_one()
 
 
+def verify_generated_reports(connection):
+    employee = connection.exec_driver_sql("""
+        SELECT user_id FROM employees
+        WHERE hire_date <= CURRENT_DATE AND (termination_date IS NULL OR termination_date > CURRENT_DATE)
+        ORDER BY employee_id LIMIT 1
+    """).scalar_one()
+    parameters = (employee, date(2024, 1, 1), date(2026, 1, 1))
+    paid, refunded, paid_count = connection.exec_driver_sql("""
+        SELECT sum(amount) FILTER (WHERE operation_type='payment'),
+               sum(amount) FILTER (WHERE operation_type='refund'),
+               count(*) FILTER (WHERE operation_type='payment')
+        FROM payments
+    """).one()
+    booking_count, booking_price = connection.exec_driver_sql("""
+        SELECT count(*), sum(total_price) FROM bookings
+    """).one()
+    assert connection.exec_driver_sql("""
+        SELECT count(*), count(DISTINCT h.booking_id), sum(h.total_price),
+               sum(h.paid_amount), sum(h.refunded_amount), sum(h.net_amount)
+        FROM clients AS c CROSS JOIN LATERAL read_client_booking_history(%s, c.client_id) AS h
+    """, (employee,)).one() == (booking_count, booking_count, booking_price, paid, refunded, paid-refunded)
+    assert connection.exec_driver_sql("""
+        SELECT sum(paid_amount), sum(refunded_amount), sum(net_amount)
+        FROM rank_clients_by_spending(%s, %s, %s)
+    """, parameters).one() == (paid, refunded, paid-refunded)
+    assert connection.exec_driver_sql("""
+        SELECT sum(booking_count), sum(total_price) FROM read_booking_statistics(%s, %s, %s)
+    """, parameters).one() == (booking_count, booking_price)
+    assert connection.exec_driver_sql("""
+        SELECT sum(paid_amount), sum(refunded_amount), sum(net_amount), sum(paid_booking_count),
+               (array_agg(cumulative_net_amount ORDER BY revenue_date DESC))[1]
+        FROM read_daily_revenue(%s, %s, %s)
+    """, parameters).one() == (paid, refunded, paid-refunded, paid_count, paid-refunded)
+
+
 def test_generate_booking_history_from_b08_and_append(booking_data_database):
     engine = booking_data_database
     counts = generate_bookings(engine.url, count=1000, seed=42, as_of=AS_OF, days=180, batch_size=37)
@@ -138,6 +173,7 @@ def test_generate_booking_history_from_b08_and_append(booking_data_database):
     with engine.connect() as connection:
         assert count_history(connection)[:2] == (1100, counts["payments"] + extra["payments"])
         verify_bookings(connection)
+        verify_generated_reports(connection)
 
 
 def test_generator_capacity_and_transaction_rollback(booking_data_database):
