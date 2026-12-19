@@ -145,7 +145,7 @@ def plan_bookings(cursor, *, count: int, seed: int, as_of: date, days: int, futu
         tariffs[computer_class].append((minutes, tariff_id))
     computers = [(key, computer_class) for key, computer_class in computers if tariffs[computer_class]]
     if not clients or not employees or not computers:
-        raise ImportDataError("Import clients, employees, active computers and tariffs with B08 before generating bookings")
+        raise ImportDataError("Import clients, employees, active computers and tariffs before generating bookings")
 
     computer_busy = read_intervals(cursor, """
         SELECT computer_id, start_time, end_time FROM public.bookings
@@ -331,7 +331,7 @@ def generate_bookings(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate paid bookings, refunds and no-shows for club data already imported with B08.",
+        description="Generate paid bookings, refunds and no-shows using previously imported club data.",
         epilog="Uses the migration database role. All batches and the revenue refresh commit in one transaction.",
     )
     parser.add_argument("--count", type=int, default=1000, help="Number of new bookings (default: 1000)")
