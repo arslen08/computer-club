@@ -32,9 +32,17 @@ def configure_app_role() -> None:
             )
             cursor.execute("GRANT USAGE ON SCHEMA public TO club_app")
             cursor.execute("GRANT SELECT (user_id, username, password_hash, role) ON users TO club_app")
-            cursor.execute("GRANT SELECT (client_id, user_id) ON clients TO club_app")
-            cursor.execute("GRANT SELECT (employee_id, user_id, hire_date, termination_date) ON employees TO club_app")
-            cursor.execute("GRANT SELECT ON tariffs TO club_app")
+            cursor.execute("GRANT SELECT ON clients, employees, computer_configs, computers, maintenance, client_bans, tariffs TO club_app")
+            cursor.execute("GRANT INSERT (full_name, email, phone), UPDATE (full_name, email, phone) ON clients TO club_app")
+            cursor.execute("GRANT UPDATE (full_name, phone, position, hire_date, termination_date) ON employees TO club_app")
+            cursor.execute("""
+                GRANT INSERT (cpu, gpu, ram_gb, storage_gb, monitor_hz),
+                      UPDATE (cpu, gpu, ram_gb, storage_gb, monitor_hz), DELETE ON computer_configs TO club_app
+            """)
+            cursor.execute("""
+                GRANT INSERT (config_id, inventory_number, computer_class, is_active),
+                      UPDATE (config_id, inventory_number, computer_class, is_active), DELETE ON computers TO club_app
+            """)
             cursor.execute("GRANT EXECUTE ON FUNCTION replace_tariff_schedule(computer_class_enum, JSONB) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION create_booking(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER, TEXT) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION cancel_booking(INTEGER, INTEGER) TO club_app")
@@ -42,6 +50,14 @@ def configure_app_role() -> None:
             cursor.execute("GRANT EXECUTE ON FUNCTION mark_booking_no_show(INTEGER, INTEGER) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION read_bookings(INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TIMESTAMPTZ, TIMESTAMPTZ) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION read_booking_payments(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION register_client(TEXT, TEXT, TEXT, TEXT, TEXT) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION report_maintenance(INTEGER, INTEGER, TEXT) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION close_maintenance(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION ban_client(INTEGER, INTEGER, TEXT, TIMESTAMPTZ) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION lift_client_ban(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION attach_client_account(INTEGER, INTEGER, TEXT, TEXT, TEXT) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION create_employee(INTEGER, TEXT, TEXT, TEXT, TEXT, TEXT, DATE, DATE) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION delete_client(INTEGER, INTEGER), delete_employee(INTEGER, INTEGER) TO club_app")
     print("Application role club_app configured.")
 
 

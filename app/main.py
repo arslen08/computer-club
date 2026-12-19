@@ -9,6 +9,8 @@ from sqlalchemy.exc import OperationalError, TimeoutError
 
 from app.auth.router import router as auth_router
 from app.bookings.router import router as booking_router
+from app.club.directory import router as directory_router
+from app.club.operations import router as operations_router
 from app.core.database import create_database_engine
 from app.core.dependencies import get_engine
 from app.tariffs.router import router as tariff_router
@@ -28,6 +30,8 @@ app = FastAPI(title="Computer Club", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(tariff_router)
 app.include_router(booking_router)
+app.include_router(directory_router)
+app.include_router(operations_router)
 
 
 @app.exception_handler(OperationalError)

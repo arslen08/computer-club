@@ -3,14 +3,28 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 
 from app.auth.dependencies import CurrentAccount, invalid_credentials, load_active_account
+from app.auth.registration import register_client
 from app.auth.schemas import Account, Token
+from app.club.schemas import Client, ClientRegistration
+from app.club.service import write_transaction
 from app.core.dependencies import DatabaseConnection
 from app.core.security import create_access_token, verify_password
 
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post("/register", response_model=Client, status_code=201)
+def register(payload: ClientRegistration, connection: DatabaseConnection) -> RowMapping:
+    with write_transaction(connection):
+        return register_client(
+            connection,
+            **payload.model_dump(exclude={"password"}),
+            password=payload.password.get_secret_value(),
+        )
 
 
 @router.post("/login", response_model=Token)
