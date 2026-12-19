@@ -189,8 +189,17 @@ def test_financial_report_migration_populates_existing_history(test_database):
     upgrade("0015_club_accounts")
     ids = seed_database(engine)
     seed_report_history(engine, ids)
+    upgrade("0017_operational_reports")
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT to_regclass('ix_bookings_client_history')").scalar_one() is None
+        history = connection.exec_driver_sql("SELECT * FROM v_booking_details ORDER BY booking_id").all()
+        revenue = connection.exec_driver_sql("SELECT * FROM mv_daily_revenue ORDER BY revenue_date").all()
+
     upgrade()
     with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT to_regclass('ix_bookings_client_history')").scalar_one() is not None
+        assert connection.exec_driver_sql("SELECT * FROM v_booking_details ORDER BY booking_id").all() == history
+        assert connection.exec_driver_sql("SELECT * FROM mv_daily_revenue ORDER BY revenue_date").all() == revenue
         assert connection.exec_driver_sql("SELECT count(*) FROM bookings").scalar_one() == 5
         assert connection.exec_driver_sql("SELECT count(*) FROM payments").scalar_one() == 6
         assert connection.exec_driver_sql("SELECT SUM(net_amount) FROM mv_daily_revenue").scalar_one() == 700
