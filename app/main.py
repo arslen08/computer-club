@@ -10,6 +10,7 @@ from sqlalchemy.exc import OperationalError, TimeoutError
 from app.auth.router import router as auth_router
 from app.core.database import create_database_engine
 from app.core.dependencies import get_engine
+from app.tariffs.router import router as tariff_router
 
 
 @asynccontextmanager
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Computer Club", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(tariff_router)
 
 
 @app.exception_handler(OperationalError)

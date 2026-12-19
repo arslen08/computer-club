@@ -1,49 +1,16 @@
-import os
-import subprocess
-import sys
+import secrets
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
-from pathlib import Path
 from queue import Queue
 
 import pytest
-from sqlalchemy import create_engine
+from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from sqlalchemy.exc import DBAPIError
 
-from app.core.database import get_database_url
-
-
-@pytest.fixture
-def test_database():
-    url = get_database_url()
-    database_name = "tariff_test_" + uuid.uuid4().hex[:12]
-    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    with admin.connect() as connection:
-        connection.exec_driver_sql(f"CREATE DATABASE {database_name}")
-
-    engine = create_engine(url.set(database=database_name))
-    environment = {**os.environ, "POSTGRES_DB": database_name}
-
-    def upgrade(revision="head", *, succeeds=True):
-        result = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", revision],
-            cwd=Path(__file__).resolve().parents[1],
-            env=environment,
-            capture_output=True,
-            text=True,
-        )
-        assert (result.returncode == 0) == succeeds, result.stderr
-        return result
-
-    try:
-        yield engine, upgrade
-    finally:
-        engine.dispose()
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f"DROP DATABASE {database_name}")
-        admin.dispose()
+from app.core.security import create_access_token
+from app.main import app
 
 
 def reject(connection, statement, state, parameters=None):
@@ -157,7 +124,8 @@ def test_tariff_applicability_price_and_history(test_database):
             "SELECT tariff_id FROM find_applicable_tariff('standard', 180)"
         ).scalar_one() == new_id
         reject(connection, "UPDATE tariffs SET price_per_hour=1 WHERE tariff_id=%s", "23514", (long_id,))
-        reject(connection, "DELETE FROM tariffs WHERE tariff_id=%s", "23001", (long_id,))
+        restrict_state = "23001" if connection.dialect.server_version_info >= (18,) else "23503"
+        reject(connection, "DELETE FROM tariffs WHERE tariff_id=%s", restrict_state, (long_id,))
 
 
 def wait_for_lock(engine, pid):
@@ -264,3 +232,115 @@ def test_existing_booking_requires_known_historical_tariff(test_database):
             "SELECT amount FROM payments WHERE booking_id=%s", (booking_id,)
         ).scalar_one() == Decimal("200")
         connection.exec_driver_sql("UPDATE bookings SET status='cancelled' WHERE booking_id=%s", (booking_id,))
+
+
+def tariff_terms(name, minimum, maximum, hourly_price):
+    return {
+        "name": name,
+        "min_duration_minutes": minimum,
+        "max_duration_minutes": maximum,
+        "price_per_hour": hourly_price,
+    }
+
+
+def test_tariff_schedule_api_and_rollback(test_database, monkeypatch):
+    engine, upgrade = test_database
+    upgrade()
+    monkeypatch.setenv("JWT_SECRET_KEY", secrets.token_urlsafe(32))
+    monkeypatch.setattr("app.main.create_database_engine", lambda: engine)
+    with engine.begin() as connection:
+        client_id, computer_id = create_client_and_computer(connection)
+        client_user = connection.exec_driver_sql(
+            "SELECT user_id FROM clients WHERE client_id = %s", (client_id,)
+        ).scalar_one()
+        employee_user = connection.exec_driver_sql("""
+            INSERT INTO users (username, password_hash, role)
+            VALUES ('tariff-staff', 'fixture', 'employee') RETURNING user_id
+        """).scalar_one()
+        connection.exec_driver_sql("""
+            INSERT INTO employees (user_id, full_name, phone, position, hire_date)
+            VALUES (%s, 'Test employee', '+10000000000', 'Administrator', CURRENT_DATE)
+        """, (employee_user,))
+
+    employee_headers = {"Authorization": f"Bearer {create_access_token(employee_user)}"}
+    client_headers = {"Authorization": f"Bearer {create_access_token(client_user)}"}
+    short = tariff_terms("Short", 60, 180, 100)
+    long = tariff_terms("Long", 180, None, 90)
+    quote_url = "/tariffs/quote?computer_class=standard&duration_minutes="
+    url = "/tariffs/standard"
+    with TestClient(app) as client:
+        assert client.get(url).status_code == 401
+        assert client.get(quote_url + "180", headers=client_headers).status_code == 404
+        assert client.put(url, json=[short, long], headers=client_headers).status_code == 403
+        premium = [tariff_terms("Premium", 60, None, 200)]
+        assert client.put("/tariffs/premium", json=premium, headers=employee_headers).status_code == 200
+        response = client.put(url, json=[long, short], headers=employee_headers)
+        assert response.status_code == 200, response.text
+        schedule = response.json()
+        assert [row["name"] for row in schedule] == ["Short", "Long"]
+        assert client.put(url, json=[short, long], headers=employee_headers).json() == schedule
+
+        for duration, index, price in [(60, 0, "100"), (150, 0, "250"), (180, 1, "270"), (720, 1, "1080")]:
+            quote = client.get(quote_url + str(duration), headers=client_headers).json()
+            assert quote["tariff_id"] == schedule[index]["tariff_id"]
+            assert Decimal(quote["total_price"]) == Decimal(price)
+        for duration in (30, 75, 750):
+            assert client.get(quote_url + str(duration), headers=client_headers).status_code == 422
+
+        for invalid_schedule in (
+            [short, tariff_terms("Gap", 181, None, 90)],
+            [short, tariff_terms("Overlap", 179, None, 90)],
+            [short, short, long],
+            [short, tariff_terms("Invalid range", 180, 90, 90)],
+            [short, tariff_terms("Decreasing total", 180, None, 80)],
+            [tariff_terms("Ends before 720", 60, 720, 100)],
+            [tariff_terms("Excessive total", 60, None, 100000)],
+        ):
+            assert client.put(url, json=invalid_schedule, headers=employee_headers).status_code == 422
+            assert client.get(url, headers=client_headers).json() == schedule
+
+        old_tariff_id = schedule[1]["tariff_id"]
+        with engine.begin() as connection:
+            booking_id, _ = connection.exec_driver_sql(INSERT_BOOKING, (
+                client_id, computer_id, old_tariff_id, "2030-01-01 10:00+00", "2030-01-01 13:00+00"
+            )).one()
+
+        response = client.put(
+            url, json=[short, tariff_terms("Long", 180, None, 95)], headers=employee_headers
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()[0]["tariff_id"] == schedule[0]["tariff_id"]
+        assert response.json()[1]["tariff_id"] != old_tariff_id
+        assert len(client.get("/tariffs/premium", headers=client_headers).json()) == 1
+
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("""
+            SELECT b.tariff_id, b.total_price, t.is_active
+            FROM bookings AS b JOIN tariffs AS t USING (tariff_id)
+            WHERE b.booking_id = %s
+        """, (booking_id,)).one() == (old_tariff_id, Decimal("270"), False)
+
+
+def test_concurrent_tariff_schedule_replacements(test_database):
+    engine, upgrade = test_database
+    upgrade()
+    replace = "SELECT * FROM replace_tariff_schedule('standard', %s)"
+    backend_pid = Queue()
+
+    def compete():
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            backend_pid.put(connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+            connection.exec_driver_sql(replace, (Jsonb([tariff_terms("Second", 60, None, 110)]),))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with engine.begin() as first:
+            first.exec_driver_sql(replace, (Jsonb([tariff_terms("First", 60, None, 100)]),))
+            result = executor.submit(compete)
+            wait_for_lock(engine, backend_pid.get(timeout=5))
+        result.result(timeout=12)
+
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("""
+            SELECT name, is_active FROM tariffs ORDER BY tariff_id
+        """).all() == [("First", False), ("Second", True)]

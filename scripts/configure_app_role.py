@@ -36,6 +36,8 @@ def configure_app_role() -> None:
             cursor.execute("GRANT SELECT (user_id, username, password_hash, role) ON users TO club_app")
             cursor.execute("GRANT SELECT (client_id, user_id) ON clients TO club_app")
             cursor.execute("GRANT SELECT (employee_id, user_id, hire_date, termination_date) ON employees TO club_app")
+            cursor.execute("GRANT SELECT ON tariffs TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION replace_tariff_schedule(computer_class_enum, JSONB) TO club_app")
     print("Application role club_app configured.")
 
 
