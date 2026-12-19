@@ -58,6 +58,11 @@ def configure_app_role() -> None:
             cursor.execute("GRANT EXECUTE ON FUNCTION attach_client_account(INTEGER, INTEGER, TEXT, TEXT, TEXT) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION create_employee(INTEGER, TEXT, TEXT, TEXT, TEXT, TEXT, DATE, DATE) TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION delete_client(INTEGER, INTEGER), delete_employee(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION read_client_booking_history(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION rank_clients_by_spending(INTEGER, DATE, DATE) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION read_booking_statistics(INTEGER, DATE, DATE) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION read_daily_revenue(INTEGER, DATE, DATE) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION refresh_daily_revenue(INTEGER) TO club_app")
     print("Application role club_app configured.")
 
 
