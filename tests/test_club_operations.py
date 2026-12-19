@@ -204,3 +204,35 @@ def test_operation_waits_for_booking_and_refunds_it_after_commit(club_database, 
 
     with engine.connect() as connection:
         assert booking_outcome(connection, booking["booking_id"]) == ("cancelled", Decimal("100"), "cash")
+
+
+@pytest.mark.parametrize("first_operation", ["repair", "ban"])
+def test_concurrent_repair_and_ban_refund_the_same_booking_once(club_database, first_operation):
+    engine, app_engine, ids = club_database
+    operations = {
+        "repair": (REPORT, (ids["employee"], ids["standard"], "Broken mouse")),
+        "ban": (BAN, (ids["employee"], ids["walk_in_id"], "House rules", None)),
+    }
+    second_operation = "ban" if first_operation == "repair" else "repair"
+    with app_engine.begin() as connection:
+        booking = create_walk_in(connection, ids, datetime.now(timezone.utc) + timedelta(days=1))
+    backend_pid = Queue()
+
+    def run_second():
+        with app_engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            backend_pid.put(connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+            connection.exec_driver_sql(*operations[second_operation])
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with app_engine.begin() as connection:
+            connection.exec_driver_sql(*operations[first_operation])
+            result = executor.submit(run_second)
+            wait_for_lock(engine, backend_pid.get(timeout=5))
+        result.result(timeout=12)
+
+    with engine.connect() as connection:
+        assert booking_outcome(connection, booking["booking_id"]) == ("cancelled", Decimal("100"), "cash")
+        assert counts(connection) == (1, 2, 4)
+        assert connection.exec_driver_sql("SELECT count(*) FROM maintenance WHERE status = 'open'").scalar_one() == 1
+        assert connection.exec_driver_sql("SELECT count(*) FROM v_active_client_bans").scalar_one() == 1

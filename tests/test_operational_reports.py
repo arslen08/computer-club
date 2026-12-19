@@ -14,6 +14,7 @@ PERIOD_END = PERIOD_START + timedelta(days=1)
 def test_available_computers_respect_intervals_repairs_and_class(bookings_api):
     engine, app_engine, ids, http, headers = bookings_api
     booked_start = PERIOD_START + timedelta(hours=5)
+    long_booking_start = booked_start + timedelta(days=2)
     customer = ids["client_a_id"]
     with engine.begin() as connection:
         paid_at = booked_start - timedelta(days=1)
@@ -22,6 +23,7 @@ def test_available_computers_respect_intervals_repairs_and_class(bookings_api):
                                paid_at, refunded_at=paid_at + timedelta(hours=1))
         insert_history_booking(connection, ids, customer, booked_start + timedelta(hours=3), 60,
                                paid_at, no_show=True)
+        insert_history_booking(connection, ids, customer, long_booking_start, 1440, paid_at)
         repair_id = connection.exec_driver_sql("""
             INSERT INTO maintenance (computer_id, employee_id, description)
             VALUES (%s, %s, 'Display failure') RETURNING maintenance_id
@@ -43,6 +45,8 @@ def test_available_computers_respect_intervals_repairs_and_class(bookings_api):
     assert [(row["computer_id"], row["cpu"], row["ram_gb"]) for row in adjacent] == [(ids["standard"], "CPU", 16)]
     for hours in (2, 3):
         assert available(booked_start + timedelta(hours=hours), booked_start + timedelta(hours=hours + 1)) == adjacent
+    assert available(long_booking_start + timedelta(hours=20), long_booking_start + timedelta(hours=21)) == []
+    assert available(long_booking_start + timedelta(days=1), long_booking_start + timedelta(days=1, hours=1)) == adjacent
     assert available(booked_start - timedelta(hours=1), booked_start, computer_class="premium") == []
     assert http.post(f"/maintenance/{repair_id}/close", headers=headers["employee"]).status_code == 200
     after_repair = available(booked_start, booked_start + timedelta(hours=1), computer_class="premium")
