@@ -10,7 +10,6 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# The team writes explicit migrations for PostgreSQL schema and server logic.
 target_metadata = None
 
 

@@ -1,5 +1,3 @@
-"""Create client bans and enforce account/profile role consistency."""
-
 from alembic import op
 
 revision = "0005_client_bans_profiles"

@@ -1,5 +1,3 @@
-"""Enable GiST support for scalar equality in exclusion constraints."""
-
 from alembic import op
 
 revision = "0001_btree_gist"

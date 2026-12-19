@@ -1,5 +1,3 @@
-"""Create bookings, payments and the audit log."""
-
 from alembic import op
 
 revision = "0003_bookings_payments_audit"

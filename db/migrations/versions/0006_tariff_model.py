@@ -1,5 +1,3 @@
-"""Create versioned tariffs and link bookings to the applicable tariff."""
-
 from alembic import op
 
 revision = "0006_tariff_model"
@@ -44,8 +42,6 @@ def upgrade() -> None:
         )
     """)
 
-    # Keep the new reference nullable until existing bookings have been mapped
-    # to their actual historical tariff versions in the next revision.
     op.execute("ALTER TABLE bookings ADD COLUMN tariff_id INTEGER")
     op.create_foreign_key(
         "fk_bookings_tariff",

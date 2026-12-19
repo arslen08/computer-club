@@ -1,5 +1,3 @@
-"""Create the shared entities referenced by bookings and audit records."""
-
 from alembic import op
 
 revision = "0002_core_entities"

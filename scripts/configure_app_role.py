@@ -1,5 +1,3 @@
-"""Configure the limited PostgreSQL login used by the FastAPI application."""
-
 import psycopg
 from psycopg import sql
 
@@ -38,6 +36,12 @@ def configure_app_role() -> None:
             cursor.execute("GRANT SELECT (employee_id, user_id, hire_date, termination_date) ON employees TO club_app")
             cursor.execute("GRANT SELECT ON tariffs TO club_app")
             cursor.execute("GRANT EXECUTE ON FUNCTION replace_tariff_schedule(computer_class_enum, JSONB) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION create_booking(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, INTEGER, TEXT) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION cancel_booking(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION extend_booking(INTEGER, INTEGER, INTEGER, TEXT) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION mark_booking_no_show(INTEGER, INTEGER) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION read_bookings(INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TIMESTAMPTZ, TIMESTAMPTZ) TO club_app")
+            cursor.execute("GRANT EXECUTE ON FUNCTION read_booking_payments(INTEGER, INTEGER) TO club_app")
     print("Application role club_app configured.")
 
 

@@ -103,17 +103,17 @@ def test_tariff_applicability_price_and_history(test_database):
         reject(connection, "UPDATE bookings SET total_price=1 WHERE booking_id=%s", "23514", (booking_id,))
         reject(connection, "UPDATE bookings SET tariff_id=%s WHERE booking_id=%s", "23514", (premium_id, booking_id))
 
-        # A legitimate change to the booking itself is revalidated and repriced.
         price = connection.exec_driver_sql("""
             UPDATE bookings SET tariff_id=%s, end_time='2030-01-01 17:00+00'
             WHERE booking_id=%s RETURNING total_price
         """, (long_id, booking_id)).scalar_one()
         assert price == Decimal("270")
 
-        # A change in the tariff schedule retains the original version and price.
         connection.exec_driver_sql("UPDATE tariffs SET is_active=false WHERE tariff_id=%s", (long_id,))
         new_id = insert_tariff(connection, "Long", "standard", 180, None, 110)
+        connection.exec_driver_sql("INSERT INTO payments (booking_id, operation_type, amount, payment_method) VALUES (%s, 'payment', 270, 'card')", (booking_id,))
         connection.exec_driver_sql("UPDATE bookings SET status='cancelled' WHERE booking_id=%s", (booking_id,))
+        connection.exec_driver_sql("INSERT INTO payments (booking_id, operation_type, amount, payment_method) VALUES (%s, 'refund', 270, 'card')", (booking_id,))
         assert connection.exec_driver_sql(
             "SELECT tariff_id, total_price FROM bookings WHERE booking_id=%s", (booking_id,)
         ).one() == (long_id, Decimal("270"))
@@ -232,6 +232,7 @@ def test_existing_booking_requires_known_historical_tariff(test_database):
             "SELECT amount FROM payments WHERE booking_id=%s", (booking_id,)
         ).scalar_one() == Decimal("200")
         connection.exec_driver_sql("UPDATE bookings SET status='cancelled' WHERE booking_id=%s", (booking_id,))
+        connection.exec_driver_sql("INSERT INTO payments (booking_id, operation_type, amount, payment_method) VALUES (%s, 'refund', 200, 'card')", (booking_id,))
 
 
 def tariff_terms(name, minimum, maximum, hourly_price):
@@ -301,9 +302,10 @@ def test_tariff_schedule_api_and_rollback(test_database, monkeypatch):
 
         old_tariff_id = schedule[1]["tariff_id"]
         with engine.begin() as connection:
-            booking_id, _ = connection.exec_driver_sql(INSERT_BOOKING, (
+            booking_id, price = connection.exec_driver_sql(INSERT_BOOKING, (
                 client_id, computer_id, old_tariff_id, "2030-01-01 10:00+00", "2030-01-01 13:00+00"
             )).one()
+            connection.exec_driver_sql("INSERT INTO payments (booking_id, operation_type, amount, payment_method) VALUES (%s, 'payment', %s, 'card')", (booking_id, price))
 
         response = client.put(
             url, json=[short, tariff_terms("Long", 180, None, 95)], headers=employee_headers

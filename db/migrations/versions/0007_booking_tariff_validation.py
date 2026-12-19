@@ -1,5 +1,3 @@
-"""Require a tariff and enforce booking tariff applicability and price."""
-
 from alembic import op
 
 revision = "0007_booking_tariff_validation"
@@ -79,7 +77,6 @@ def upgrade() -> None:
             END IF;
             duration_minutes := extract(epoch FROM NEW.end_time - NEW.start_time) / 60;
 
-            -- Serialize pricing with class changes and tariff deactivation.
             SELECT c.computer_class INTO selected_class
             FROM public.computers AS c
             WHERE c.computer_id = NEW.computer_id

@@ -21,7 +21,6 @@ def _database_url(username: str, password: str) -> URL:
 
 
 def get_database_url() -> URL:
-    """Connection for Alembic and database administration."""
     load_environment()
     return _database_url(
         os.getenv("POSTGRES_USER", "club_owner"),
@@ -30,7 +29,6 @@ def get_database_url() -> URL:
 
 
 def get_app_database_url() -> URL:
-    """Connection using the application's limited PostgreSQL role."""
     load_environment()
     return _database_url(APP_DB_USER, require_environment_variable("APP_DB_PASSWORD"))
 

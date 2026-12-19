@@ -1,5 +1,3 @@
-"""Add the user who initiated an audit event; retain historical events."""
-
 from alembic import op
 import sqlalchemy as sa
 
