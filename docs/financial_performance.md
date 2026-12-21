@@ -18,21 +18,11 @@ PostgreSQL 18.7, локальный контейнер Docker Compose в WSL. В
 
 Перед измерениями выполнен `VACUUM ANALYZE`. Для каждого варианта чтения выполнены два разогревающих запроса и семь измерений `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`. Сравнивается медиана серверного времени выполнения (Execution Time). Все страницы в рассмотренных планах находились в shared buffers, поэтому результаты характеризуют прогретый кэш. Время передачи по HTTP и сериализации ответа API не входит в измерение.
 
-Для локального воспроизведения настройте окружение Python и подключение к PostgreSQL по [README](../README.md). Выполните команду из корня проекта.
-
-В WSL/Linux с активированным виртуальным окружением:
+Методика и данные воспроизводятся командой из корня проекта.
 
 ```bash
 python -m scripts.benchmark_financial_reports /tmp/financial-results.json
 ```
-
-В Windows PowerShell:
-
-```powershell
-.\.venv\Scripts\python.exe -m scripts.benchmark_financial_reports (Join-Path $env:TEMP 'financial-results.json')
-```
-
-Для запуска исследования внутри Docker Compose см. [README](../README.md#проверки-и-производительность).
 
 Скрипт создаёт отдельную временную базу, загружает данные, сравнивает варианты и сохраняет полный JSON с планами и временами. В конце временная база удаляется. Результат описанного запуска сохранён в [financial_performance.json](financial_performance.json).
 
