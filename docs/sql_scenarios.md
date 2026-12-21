@@ -21,10 +21,21 @@ Q7 читает `mv_daily_revenue`, содержащую оплату, возв�
 
 ## Запуск запросов на демонстрационной базе
 
-В корне репозитория после импорта справочных данных и генерации бронирований выполните в WSL/Linux.
+Выполните команды из корня репозитория после импорта справочных данных и генерации бронирований.
+
+В WSL/Linux:
 
 ```bash
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docs/sql_reports.sql
+```
+
+В Windows PowerShell:
+
+```powershell
+docker compose cp docs/sql_reports.sql db:/tmp/sql_reports.sql
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U $dbUser -d $dbName -f /tmp/sql_reports.sql
 ```
 
 Скрипт [sql_reports.sql](sql_reports.sql) автоматически находит демонстрационного сотрудника и клиента по имени пользователя. Он последовательно выполняет Q1–Q8, обновляет материализованное финансовое представление перед Q7 и ограничивает объём вывода первых строк длинных списков. Запросы также доступны через REST API.
@@ -58,8 +69,19 @@ docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 
 Скрипт [sql_transactions.sql](sql_transactions.sql) создаёт оплаченное бронирование стандартного ПК на 120 минут в будущем. Затем отменяет его в отдельной транзакции и выполняет ROLLBACK. После проверки восстанавливаемого состояния он повторяет отмену с COMMIT.
 
+В WSL/Linux:
+
 ```bash
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docs/sql_transactions.sql
+```
+
+В Windows PowerShell:
+
+```powershell
+docker compose cp docs/sql_transactions.sql db:/tmp/sql_transactions.sql
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U $dbUser -d $dbName -f /tmp/sql_transactions.sql
 ```
 
 При исходной демонстрационной тарифной сетке ставка стандартного ПК на 120 минут равна 100 руб./час. Ожидаемые изменения строки `v_booking_details` показаны в таблице.
@@ -77,8 +99,18 @@ docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 
 Откройте два терминала и в каждом подключитесь к PostgreSQL.
 
+В WSL/Linux:
+
 ```bash
 docker compose exec db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+В Windows PowerShell:
+
+```powershell
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec db psql -X -U $dbUser -d $dbName
 ```
 
 Возьмите стандартный активный компьютер PC-0001 из демонстрационного набора. Для чистого демонстрационного набора, сформированного с настройками генератора бронирований по умолчанию, интервал через 12 дней свободен.
@@ -135,7 +167,9 @@ WHERE computer_id=:pc_id AND start_time=:'slot_start'::TIMESTAMPTZ;
 
 ## Автоматические проверки и производительность
 
-```bash
+Команды запуска тестов одинаковы для WSL/Linux и Windows PowerShell.
+
+```text
 docker compose run --rm migrate python -m pytest -v tests/test_booking_transactions.py tests/test_booking_lifecycle.py
 docker compose run --rm migrate python -m pytest -v tests/test_financial_reports.py tests/test_operational_reports.py
 docker compose run --rm migrate python -m pytest -v tests/test_financial_integration.py tests/test_club_operations.py tests/test_booking_data.py

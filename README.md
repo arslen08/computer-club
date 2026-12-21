@@ -6,7 +6,9 @@
 
 ## Запуск проекта
 
-Для основного способа запуска достаточно Docker с Docker Compose. Из корня репозитория создайте файл настроек на основе шаблона.
+Для основного способа запуска достаточно Docker с Docker Compose. В Windows запустите Docker Desktop в режиме Linux-контейнеров. Общие команды Docker Compose выполняются одинаково в WSL/Linux и Windows PowerShell. Все команды приведены для корня репозитория.
+
+Создайте файл настроек на основе шаблона.
 
 В WSL/Linux:
 
@@ -22,9 +24,9 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 В файле `.env` задайте значения `POSTGRES_PASSWORD`, `APP_DB_PASSWORD` и `JWT_SECRET_KEY`. Используйте разные пароли для владельца БД и технической роли API. Ключ подписи JWT должен быть случайным и содержать не менее 32 байт. Файл `.env` исключён из Git и контекста сборки Docker.
 
-Запустите систему:
+Запустите систему в WSL/Linux или Windows PowerShell:
 
-```bash
+```text
 docker compose up -d --build --wait
 docker compose ps -a
 ```
@@ -35,9 +37,9 @@ Docker Compose автоматически запускает PostgreSQL, вып�
 - OpenAPI — `http://127.0.0.1:8001/openapi.json`.
 - Проверка подключения — `http://127.0.0.1:8001/health`. Успешный ответ содержит `{"status":"ok"}`.
 
-Текущую ревизию базы можно проверить командой:
+Текущую ревизию базы в обеих оболочках можно проверить командой:
 
-```bash
+```text
 docker compose run --rm migrate python -m alembic current
 ```
 
@@ -74,13 +76,25 @@ python -m scripts.configure_app_role
 python -m uvicorn app.main:app --port 8001
 ```
 
-В Windows PowerShell вместо активации окружения можно использовать `.\.venv\Scripts\python.exe` для запуска модулей Python. При использовании отдельного PostgreSQL 18 задайте его параметры в `.env`. Владельцу БД нужны права создания расширения `btree_gist`, объектов схемы и настройки роли приложения.
+В Windows PowerShell выполните:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+docker compose stop api
+docker compose up -d --wait db
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m scripts.configure_app_role
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8001
+```
+
+При использовании отдельного PostgreSQL 18 задайте его параметры в `.env`. Владельцу БД нужны права создания расширения `btree_gist`, объектов схемы и настройки роли приложения.
 
 ## Демонстрационные данные
 
-После первого запуска на пустой БД выполните:
+После первого запуска на пустой БД выполните в WSL/Linux или Windows PowerShell:
 
-```bash
+```text
 docker compose run --rm migrate python -m scripts.seed_demo
 ```
 
@@ -90,9 +104,9 @@ docker compose run --rm migrate python -m scripts.seed_demo
 
 Для входа доступны аккаунты `demo-client-00001`, `demo-client-00011` и `demo-employee-001` с введённым при запуске паролем. Это искусственные данные для проверки системы.
 
-Импорт справочников выполняется один раз на пустую БД. Если они уже загружены, дополнительные бронирования можно создать отдельной командой:
+Импорт справочников выполняется один раз на пустую БД. Если они уже загружены, дополнительные бронирования можно создать отдельной командой в любой из двух оболочек:
 
-```bash
+```text
 docker compose run --rm migrate python -m scripts.generate_booking_data --count 1000
 ```
 
@@ -101,6 +115,8 @@ docker compose run --rm migrate python -m scripts.generate_booking_data --count 
 ## Модель данных и SQL
 
 В базе 10 предметных таблиц и отдельная таблица аудита. [ER-диаграмма](docs/er_diagram.md) содержит поля, первичные, внешние и уникальные ключи, кардинальности, функциональные зависимости и ограничения.
+
+[SQL-схема таблиц](docs/database/schema.sql) содержит определения таблиц, ключей, ограничений и индексов в ревизии `0020_financial_consistency`. Функции, триггеры, представления и права доступа определены в миграциях Alembic. При штатном запуске Docker Compose полная структура базы создаётся автоматически.
 
 ### Основные бизнес-правила
 
@@ -198,13 +214,15 @@ Q7 использует `mv_daily_revenue`, заполненное при миг
 
 ## Проверки и производительность
 
-```bash
+Запуск тестов в WSL/Linux и Windows PowerShell:
+
+```text
 docker compose run --rm migrate python -m pytest -q
 ```
 
 На чистом развёртывании через Docker Compose все 63 теста прошли внутри контейнера. После остановки и повторного запуска сервисов данные полностью сохранились. Также проверены запуск API, оба SQL-сценария, онлайн-бронирование с возвратом, очное посещение с продлением, ремонт с автоматическим возвратом и все восемь отчётов через HTTP. Тесты используют отдельные временные БД, проверяют миграции, ограничения, CRUD, права, атомарные бизнес-операции, конкуренцию, CSV-импорт, генерацию истории и известные результаты финансовых и операционных отчётов.
 
-```bash
+```text
 docker compose run --rm migrate python -m pytest -v tests/test_financial_integration.py tests/test_booking_data.py
 docker compose run --rm migrate python -m pytest -v tests/test_financial_reports.py tests/test_operational_reports.py
 ```
@@ -226,6 +244,16 @@ RESULT_DIR=$(mktemp -d)
 docker compose run --rm --user "$(id -u):$(id -g)" -v "$RESULT_DIR:/results" migrate python -m scripts.benchmark_financial_reports /results/financial.json
 docker compose run --rm --user "$(id -u):$(id -g)" -v "$RESULT_DIR:/results" migrate python -m scripts.benchmark_availability /results/availability.json
 echo "$RESULT_DIR"
+```
+
+В Windows PowerShell:
+
+```powershell
+$resultDir = Join-Path $env:TEMP ("computer-club-" + [guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $resultDir | Out-Null
+docker compose run --rm --user 0:0 -v "${resultDir}:/results" migrate python -m scripts.benchmark_financial_reports /results/financial.json
+docker compose run --rm --user 0:0 -v "${resultDir}:/results" migrate python -m scripts.benchmark_availability /results/availability.json
+Write-Output $resultDir
 ```
 
 Оба скрипта создают временные БД, загружают масштабный набор, сравнивают планы и удаляют временные БД в конце. Существующие демонстрационные данные остаются в рабочей БД.

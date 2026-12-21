@@ -8,9 +8,21 @@
 
 Скрипт [benchmark_availability.py](../scripts/benchmark_availability.py) сохраняет замеры и полные планы, выбранные по близости времени к медиане. Он также применяет `0019_availability_index` на том же наборе и сверяет ответы `get_available_computers` с исходными результатами. Временная база удаляется в конце запуска.
 
+Для локального запуска настройте окружение Python и подключение к PostgreSQL по [README](../README.md). Выполните команду из корня репозитория.
+
+В WSL/Linux с активированным виртуальным окружением:
+
 ```bash
 python -m scripts.benchmark_availability availability-results.json
 ```
+
+В Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.benchmark_availability availability-results.json
+```
+
+Для запуска исследования внутри Docker Compose см. [README](../README.md#проверки-и-производительность).
 
 ## Чтение Q1
 
