@@ -15,19 +15,30 @@
 | Q7 | `read_daily_revenue(actor_user_id, date_from, date_to)` | Комплексный отчёт выручки. Серия дат, LEFT JOIN ежедневных агрегатов, CTE, LAG, SUM OVER, расчёт среднего чека и динамики. |
 | Q8 | `read_computer_utilization(actor_user_id, date_from, date_to)` | Комплексный отчёт загрузки ПК и классов. CTE, пересечение интервалов с периодом, LEFT JOIN, агрегирование, RANK, JSONB-агрегаты. |
 
-Q4–Q8 используют даты `[date_from, date_to)` в часовом поясе Europe/Moscow. В Q5 и Q7 финансовые операции попадают в период по собственному `created_at`, а в Q6 учитывается `start_time` бронирования. Q8 считает зарезервированные оплаченные часы в статусах confirmed и no_show, обрезая интервалы по границам отчётного периода. В результат входят компьютеры с нулевой загрузкой.
+Q4–Q8 используют даты `[date_from, date_to)`. В Q5 и Q7 финансовые операции попадают в период по собственному `created_at`, а в Q6 учитывается `start_time` бронирования. Q8 считает зарезервированные оплаченные часы в статусах confirmed и no_show, обрезая интервалы по границам отчётного периода. В результат входят компьютеры с нулевой загрузкой.
 
 Q7 читает `mv_daily_revenue`, содержащую оплату, возвраты, чистую сумму и число оплат по московским суткам. Средний чек рассчитывается по сумме и количеству оплат. День без операций имеет нулевую выручку, деление на ноль возвращает NULL. Динамика первого дня выбранного периода равна NULL. Обновление `refresh_daily_revenue(actor_user_id)` выполняется конкурентно, а транзакционная advisory-блокировка сериализует обновляющих и позволяет им получить свежий снимок после ожидания предыдущей транзакции. Генератор бронирований использует ту же блокировку.
 
 ## Запуск запросов на демонстрационной базе
 
-В корне репозитория после импорта справочных данных и генерации бронирований выполните в WSL/Linux.
+Необходимо выполнить команды из корня репозитория после импорта справочных данных и генерации бронирований.
+
+В WSL/Linux:
 
 ```bash
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docs/sql_reports.sql
 ```
 
-Скрипт [sql_reports.sql](sql_reports.sql) автоматически находит демонстрационного сотрудника и клиента по имени пользователя. Он последовательно выполняет Q1–Q8, обновляет материализованное финансовое представление перед Q7 и ограничивает объём вывода первых строк длинных списков. Запросы также доступны через REST API.
+В Windows PowerShell:
+
+```powershell
+docker compose cp docs/sql_reports.sql db:/tmp/sql_reports.sql
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U $dbUser -d $dbName -f /tmp/sql_reports.sql
+```
+
+Скрипт `sql_reports.sql` автоматически находит демонстрационного сотрудника и клиента по имени пользователя. Он последовательно выполняет Q1–Q8, обновляет материализованное финансовое представление перед Q7 и ограничивает объём вывода первых строк длинных списков. Запросы также доступны через REST API.
 
 ## Транзакционные функции
 
@@ -56,10 +67,21 @@ docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 
 ## COMMIT и ROLLBACK
 
-Скрипт [sql_transactions.sql](sql_transactions.sql) создаёт оплаченное бронирование стандартного ПК на 120 минут в будущем. Затем отменяет его в отдельной транзакции и выполняет ROLLBACK. После проверки восстанавливаемого состояния он повторяет отмену с COMMIT.
+Скрипт `sql_transactions.sql` создаёт оплаченное бронирование стандартного ПК на 120 минут в будущем. Затем отменяет его в отдельной транзакции и выполняет ROLLBACK. После проверки восстанавливаемого состояния он повторяет отмену с COMMIT.
+
+В WSL/Linux:
 
 ```bash
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docs/sql_transactions.sql
+```
+
+В Windows PowerShell:
+
+```powershell
+docker compose cp docs/sql_transactions.sql db:/tmp/sql_transactions.sql
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U $dbUser -d $dbName -f /tmp/sql_transactions.sql
 ```
 
 При исходной демонстрационной тарифной сетке ставка стандартного ПК на 120 минут равна 100 руб./час. Ожидаемые изменения строки `v_booking_details` показаны в таблице.
@@ -71,19 +93,29 @@ docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" 
 | После ROLLBACK | confirmed | 200 | 0 | 200 |
 | Повторная отмена, COMMIT | cancelled | 200 | 200 | 0 |
 
-В конечном состоянии сохраняются одна оплата, один возврат и четыре записи аудита, созданные успешными транзакциями. Записи аудита и возврат из отменённой транзакции откатываются вместе с изменением статуса. Скрипт оставляет демонстрационную отменённую бронь в БД. Выполняйте его на демонстрационном наборе.
+В конечном состоянии сохраняются одна оплата, один возврат и четыре записи аудита, созданные успешными транзакциями. Записи аудита и возврат из отменённой транзакции откатываются вместе с изменением статуса. Скрипт оставляет демонстрационную отменённую бронь в БД. Необходимо выполнять его на демонстрационном наборе.
 
 ## Конкурентное бронирование в двух подключениях
 
-Откройте два терминала и в каждом подключитесь к PostgreSQL.
+Необходимо открыть два терминала и в каждом подключиться к PostgreSQL.
+
+В WSL/Linux:
 
 ```bash
 docker compose exec db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Возьмите стандартный активный компьютер PC-0001 из демонстрационного набора. Для чистого демонстрационного набора, сформированного с настройками генератора бронирований по умолчанию, интервал через 12 дней свободен.
+В Windows PowerShell:
 
-В первом подключении найдите первого клиента и компьютер и создайте бронирование без немедленного COMMIT.
+```powershell
+$dbUser = docker compose exec -T db printenv POSTGRES_USER
+$dbName = docker compose exec -T db printenv POSTGRES_DB
+docker compose exec db psql -X -U $dbUser -d $dbName
+```
+
+Необходимо взять стандартный активный компьютер PC-0001 из демонстрационного набора. Для чистого демонстрационного набора, сформированного с настройками генератора бронирований по умолчанию, интервал через 12 дней свободен.
+
+В первом подключении найти первого клиента и компьютер и создать бронирование без немедленного COMMIT.
 
 ```sql
 SELECT u.user_id AS actor, c.client_id AS client_id
@@ -100,7 +132,7 @@ SELECT booking_id, status, total_price
 FROM create_booking(:actor, :client_id, :pc_id, :'slot_start'::TIMESTAMPTZ, 120, 'card');
 ```
 
-Скопируйте выведенное значение slot_start. Во втором подключении задайте это значение командой psql `\set slot_start 'скопированная метка времени'` и запустите попытку бронирования от второго клиента.
+Скопировать выведенное значение slot_start. Во втором подключении задать это значение командой psql `\set slot_start 'скопированная метка времени'` и запустить попытку бронирования от второго клиента.
 
 ```sql
 SELECT u.user_id AS actor, c.client_id AS client_id
@@ -115,13 +147,13 @@ SELECT booking_id, status, total_price
 FROM create_booking(:actor, :client_id, :pc_id, :'slot_start'::TIMESTAMPTZ, 120, 'sbp');
 ```
 
-Второе подключение ожидает завершения первого. В первом выполните COMMIT, затем во втором ROLLBACK после получения ошибки.
+Второе подключение ожидает завершения первого. В первом выполнить COMMIT, затем во втором ROLLBACK после получения ошибки.
 
 ```sql
 COMMIT;
 ```
 
-Во втором подключении PostgreSQL вернёт SQLSTATE 23P01 (конфликт `ex_bookings_computer_period`). API преобразует его в HTTP 409. После ROLLBACK проверьте итог в первом подключении.
+Во втором подключении PostgreSQL вернёт SQLSTATE 23P01 (конфликт `ex_bookings_computer_period`). API преобразует его в HTTP 409. После ROLLBACK проверить итог в первом подключении.
 
 ```sql
 SELECT booking_id, client_id, status, paid_amount, refunded_amount
@@ -135,7 +167,9 @@ WHERE computer_id=:pc_id AND start_time=:'slot_start'::TIMESTAMPTZ;
 
 ## Автоматические проверки и производительность
 
-```bash
+Команды запуска тестов одинаковы для WSL/Linux и Windows PowerShell.
+
+```text
 docker compose run --rm migrate python -m pytest -v tests/test_booking_transactions.py tests/test_booking_lifecycle.py
 docker compose run --rm migrate python -m pytest -v tests/test_financial_reports.py tests/test_operational_reports.py
 docker compose run --rm migrate python -m pytest -v tests/test_financial_integration.py tests/test_club_operations.py tests/test_booking_data.py
@@ -143,4 +177,4 @@ docker compose run --rm migrate python -m pytest -v tests/test_financial_integra
 
 В контрольном финансовом наборе оплаты 300, 500 и 200 дают 1 000 руб. общей оплаты, возврат 500 руб. уменьшает накопительную выручку до 500 руб., средний оплаченный чек равен 333,33 руб. Интеграционные тесты дополнительно покрывают первый день с отрицательной выручкой, пустые дни, одинаковые ранги, исключающую границу периода, согласование Q2/Q5/Q6/Q7 на сгенерированном наборе и две конкурирующие транзакции с исходами COMMIT и ROLLBACK.
 
-Для исследования производительности на одинаковых данных и параметрах использованы `EXPLAIN (ANALYZE, BUFFERS)`, повторные измерения и анализ стоимости записи. См. [финансовые отчёты](financial_performance.md) и [доступность компьютеров](availability_performance.md). Скрипты бенчмарков самостоятельно создают и удаляют отдельные временные базы со 100 000 бронирований.
+Для исследования производительности на одинаковых данных и параметрах использованы `EXPLAIN (ANALYZE, BUFFERS)`, повторные измерения и анализ стоимости записи. См. `financial_performance.md` и `availability_performance.md`. Скрипты бенчмарков самостоятельно создают и удаляют отдельные временные базы со 100 000 бронирований.
